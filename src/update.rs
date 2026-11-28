@@ -98,6 +98,7 @@ use crate::{
         vercel::VercelProvider,
         vultr::VultrProvider,
         websupport::WebSupportProvider,
+        wedos::WedosProvider,
         zoneeu::ZoneEuProvider,
     },
     utils::validate_region,
@@ -106,6 +107,14 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 impl DnsUpdater {
+    /// Create a WEDOS DNS updater using a REST API v2 bearer token with the `wdns` scope.
+    ///
+    /// Updates are not atomic and commit all pending changes in the zone. The caller must
+    /// replace the updater when its token expires.
+    pub fn new_wedos(api_token: impl AsRef<str>, timeout: Option<Duration>) -> crate::Result<Self> {
+        Ok(DnsUpdater::Wedos(WedosProvider::new(api_token, timeout)))
+    }
+
     /// Create a new DNS updater using the RFC 2136 protocol and TSIG authentication.
     pub fn new_rfc2136_tsig(
         addr: impl TryInto<DnsAddress>,
@@ -893,7 +902,8 @@ impl DnsUpdater {
         DnsUpdater::InMemory(InMemoryProvider::new(records))
     }
 
-    /// Atomically replace the RRSet at (name, type). An empty `records` Vec deletes the RRSet.
+    /// Replace the RRSet at (name, type). An empty `records` Vec deletes the RRSet.
+    /// Atomicity depends on the provider.
     pub async fn set_rrset(
         &self,
         name: impl IntoFqdn<'_>,
@@ -1284,6 +1294,11 @@ impl DnsUpdater {
                     .await
             }
             DnsUpdater::Regfish(provider) => {
+                provider
+                    .set_rrset(name, record_type, ttl, records, origin)
+                    .await
+            }
+            DnsUpdater::Wedos(provider) => {
                 provider
                     .set_rrset(name, record_type, ttl, records, origin)
                     .await
@@ -1698,6 +1713,11 @@ impl DnsUpdater {
                     .add_to_rrset(name, record_type, ttl, records, origin)
                     .await
             }
+            DnsUpdater::Wedos(provider) => {
+                provider
+                    .add_to_rrset(name, record_type, ttl, records, origin)
+                    .await
+            }
             #[cfg(feature = "test_provider")]
             DnsUpdater::Pebble(provider) => {
                 provider
@@ -2107,6 +2127,11 @@ impl DnsUpdater {
                     .remove_from_rrset(name, record_type, records, origin)
                     .await
             }
+            DnsUpdater::Wedos(provider) => {
+                provider
+                    .remove_from_rrset(name, record_type, records, origin)
+                    .await
+            }
             #[cfg(feature = "test_provider")]
             DnsUpdater::Pebble(provider) => {
                 provider
@@ -2247,6 +2272,7 @@ impl DnsUpdater {
             DnsUpdater::Infoblox(provider) => provider.list_rrset(name, record_type, origin).await,
             DnsUpdater::ZoneEu(provider) => provider.list_rrset(name, record_type, origin).await,
             DnsUpdater::Regfish(provider) => provider.list_rrset(name, record_type, origin).await,
+            DnsUpdater::Wedos(provider) => provider.list_rrset(name, record_type, origin).await,
             #[cfg(feature = "test_provider")]
             DnsUpdater::Pebble(provider) => provider.list_rrset(name, record_type, origin).await,
             #[cfg(feature = "test_provider")]
