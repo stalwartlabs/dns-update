@@ -13,8 +13,8 @@ use crate::{
     DnsRecord, DnsRecordType, Error, IntoFqdn,
     http::{HttpClient, HttpClientBuilder},
     utils::{
-        build_caa, parse_mx, parse_srv, parse_tlsa, strip_trailing_dot, txt_chunks_to_text,
-        unquote_txt,
+        format_caa, parse_caa, parse_mx, parse_srv, parse_tlsa, strip_trailing_dot,
+        txt_chunks_to_text, unquote_txt,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -452,15 +452,7 @@ fn render_record(record: DnsRecord) -> String {
             srv.target.into_fqdn()
         ),
         DnsRecord::TLSA(tlsa) => tlsa.to_string(),
-        DnsRecord::CAA(caa) => {
-            let (flags, tag, value) = caa.decompose();
-            format!(
-                "{} {} \"{}\"",
-                flags,
-                tag,
-                value.replace('\\', "\\\\").replace('"', "\\\"")
-            )
-        }
+        DnsRecord::CAA(caa) => format_caa(caa),
     }
 }
 
@@ -509,24 +501,4 @@ fn records_equal(left: &DnsRecord, right: &DnsRecord) -> bool {
         }
         _ => left == right,
     }
-}
-
-fn parse_caa(content: &str) -> crate::Result<DnsRecord> {
-    let (flags, rest) = split_token(content)
-        .ok_or_else(|| Error::Parse(format!("invalid CAA record: {content}")))?;
-    let flags = flags
-        .parse::<u8>()
-        .map_err(|err| Error::Parse(format!("invalid CAA flags: {err}")))?;
-    let (tag, value) =
-        split_token(rest).ok_or_else(|| Error::Parse(format!("invalid CAA record: {content}")))?;
-    if value.is_empty() {
-        return Err(Error::Parse(format!("invalid CAA record: {content}")));
-    }
-    build_caa(flags, &tag.to_ascii_lowercase(), &unquote_txt(value)).map(DnsRecord::CAA)
-}
-
-fn split_token(value: &str) -> Option<(&str, &str)> {
-    let value = value.trim_start();
-    let end = value.find(char::is_whitespace)?;
-    Some((&value[..end], value[end..].trim_start()))
 }
