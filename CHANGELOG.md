@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- WEDOS DNS support via `new_wedos` using the REST v2 API.
+
 ## [0.6.3] - 2026-11-23
 
 ### Added

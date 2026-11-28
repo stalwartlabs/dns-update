@@ -85,6 +85,7 @@ and over 70 cloud, registrar, and self-hosted DNS provider APIs. It was designed
 | [Volcano Engine](https://www.volcengine.com/) | `new_volcengine` | HMAC-SHA256 |
 | [Vultr](https://www.vultr.com/) | `new_vultr` | |
 | [Websupport](https://www.websupport.sk/) | `new_websupport` | HMAC-SHA1 |
+| [WEDOS](https://www.wedos.com/) | `new_wedos` | REST v2 bearer token with `wdns` scope |
 | [Yandex Cloud DNS](https://cloud.yandex.com/services/dns) | `new_yandexcloud` | PS256 JWT |
 | [Zone.eu](https://www.zone.eu/) | `new_zoneeu` | ZoneID API |
 
@@ -105,6 +106,17 @@ async fn remove_from_rrset(name, type, records: Vec<DnsRecord>, origin) -> Resul
   removing anything else.
 - `remove_from_rrset` removes only the listed values; other values at the
   same owner are preserved.
+
+WEDOS updates use individual row operations and are not atomic. A failed
+operation can leave partial pending changes, which WEDOS may automatically
+publish after five minutes. Retrying the operation can complete the change and
+commit it; a commit also publishes other pending zone changes, even when the
+requested records already match.
+For additions to an existing RRSet, WEDOS uses the existing TTL. WEDOS REST
+tokens can expire and must be replaced by creating a new updater. Only primary
+zones can be managed. WEDOS describes its REST API as still in development.
+The ignored live WEDOS write test checks for pending changes before running,
+but it cannot prevent another editor from changing the zone concurrently.
 
 ## Usage Example
 
