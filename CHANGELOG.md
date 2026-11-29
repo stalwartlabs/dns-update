@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org/).
 
-## [0.6.4] - Unreleased
+## [0.6.4] - 2026-11-29
 
 ### Added
 - IONOS Cloud DNS support via `new_ionos_cloud`.
