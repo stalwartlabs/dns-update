@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. This projec
 
 ## [0.6.4] - Unreleased
 
+### Added
+- IONOS Cloud DNS support via `new_ionos_cloud`.
+
 ### Fixed
 - Infomaniak: match zone apex records, which the API lists with source `.`, and compare hostname targets without the trailing dot; apex MX and SPF updates failed with `dns_record_already_exists`. MX records listed by `list_rrset` now read the priority from the target.
 
