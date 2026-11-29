@@ -26,6 +26,7 @@ use std::{
 
 const DEFAULT_API_ENDPOINT: &str = "https://api.wedos.com/v2/dns";
 const PAGE_SIZE: usize = 1000;
+const ZONE_CACHE_TTL: Duration = Duration::from_secs(300);
 
 #[derive(Clone)]
 pub struct WedosProvider {
@@ -154,7 +155,7 @@ impl WedosProvider {
             for domain in result.items.domain {
                 let zone = domain.name.trim_end_matches('.').to_ascii_lowercase();
                 if valid_zone(&zone)
-                    && (origin == zone || origin.ends_with(&format!(".{zone}")))
+                    && is_within_zone(origin, &zone)
                     && best
                         .as_ref()
                         .is_none_or(|current| zone.len() > current.len())
@@ -171,7 +172,7 @@ impl WedosProvider {
         if let Ok(mut cache) = self.zones.lock() {
             cache.insert(
                 origin.to_string(),
-                (zone.clone(), Instant::now() + Duration::from_secs(300)),
+                (zone.clone(), Instant::now() + ZONE_CACHE_TTL),
             );
         }
         Ok(zone)
@@ -213,7 +214,7 @@ impl WedosProvider {
         let name = name.trim_end_matches('.').to_ascii_lowercase();
         let origin = origin.trim_end_matches('.').to_ascii_lowercase();
         let zone = self.zone(&origin).await?;
-        if name != zone && !name.ends_with(&format!(".{zone}")) {
+        if !is_within_zone(&name, &zone) {
             return Err(Error::Api(format!(
                 "WEDOS record name {name} is outside zone {zone}"
             )));
@@ -393,6 +394,11 @@ fn finished_page(len: usize, count: usize, total: Option<u64>) -> crate::Result<
     } else {
         Ok(len < PAGE_SIZE)
     }
+}
+
+fn is_within_zone(name: &str, zone: &str) -> bool {
+    name.strip_suffix(zone)
+        .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
 }
 
 fn valid_zone(zone: &str) -> bool {

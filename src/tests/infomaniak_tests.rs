@@ -478,6 +478,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_set_rrset_apex_dot_source_matches_existing() {
+        // Infomaniak lists apex records with source "." and hostname targets without a trailing dot
+        let mut server = mockito::Server::new_async().await;
+        let _list = mock_list(
+            &mut server,
+            "example.com",
+            json!({"result":"success","data":[
+                {"id":42,"source":".","type":"MX","target":"10 mx01.example.com"},
+                {"id":43,"source":".","type":"TXT","target":"\"v=spf1 mx -all\""}
+            ]}),
+        );
+        let no_create = server
+            .mock("POST", "/2/zones/example.com/records")
+            .expect(0)
+            .create();
+        let no_delete = server
+            .mock(
+                "DELETE",
+                Matcher::Regex(r"^/2/zones/example.com/records/\d+$".into()),
+            )
+            .expect(0)
+            .create();
+
+        let provider = setup_provider(server.url());
+        provider
+            .set_rrset(
+                "example.com.",
+                DnsRecordType::MX,
+                3600,
+                vec![DnsRecord::MX(MXRecord {
+                    exchange: "mx01.example.com".to_string(),
+                    priority: 10,
+                })],
+                "example.com",
+            )
+            .await
+            .expect("set MX");
+        provider
+            .set_rrset(
+                "example.com.",
+                DnsRecordType::TXT,
+                3600,
+                vec![DnsRecord::TXT("v=spf1 mx -all".to_string())],
+                "example.com",
+            )
+            .await
+            .expect("set TXT");
+        no_create.assert();
+        no_delete.assert();
+    }
+
+    #[tokio::test]
+    async fn test_list_rrset_apex_dot_source_parses_mx() {
+        // apex MX listed with source "." and the priority inside the target
+        let mut server = mockito::Server::new_async().await;
+        let _list = mock_list(
+            &mut server,
+            "example.com",
+            json!({"result":"success","data":[
+                {"id":42,"source":".","type":"MX","target":"10 mx01.example.com"},
+                {"id":43,"source":"sub","type":"MX","target":"20 mx02.example.com"}
+            ]}),
+        );
+
+        let provider = setup_provider(server.url());
+        let records = provider
+            .list_rrset("example.com", DnsRecordType::MX, "example.com")
+            .await
+            .expect("list MX");
+        assert_eq!(
+            records,
+            vec![DnsRecord::MX(MXRecord {
+                exchange: "mx01.example.com".to_string(),
+                priority: 10,
+            })]
+        );
+    }
+
+    #[tokio::test]
     async fn test_add_to_rrset_empty_input_is_early_return() {
         let mut server = mockito::Server::new_async().await;
         let _no_call = server.mock("GET", Matcher::Any).expect(0).create();
