@@ -24,6 +24,25 @@ mod tests {
     const ORIGIN: &str = "example.com.";
     const DEFAULT_SERVER: &str = "localhost";
 
+    #[test]
+    fn shared_caa_conversion_handles_escaping_and_whitespace() {
+        let record = CAARecord::Iodef {
+            issuer_critical: true,
+            url: "https://example.com/a\\b\"c".into(),
+        };
+        let encoded = crate::utils::format_caa(record.clone());
+        assert_eq!(encoded, "128 iodef \"https://example.com/a\\\\b\\\"c\"");
+        assert_eq!(
+            crate::utils::parse_caa(&encoded).unwrap(),
+            DnsRecord::CAA(record.clone())
+        );
+        assert_eq!(
+            crate::utils::parse_caa(" 128   IODEF  \"https://example.com/a\\\\b\\\"c\" ").unwrap(),
+            DnsRecord::CAA(record)
+        );
+        assert!(crate::utils::parse_caa("0 issue ").is_err());
+    }
+
     fn updater(endpoint: &str, server_name: Option<&str>) -> DnsUpdater {
         DnsUpdater::new_pdns(
             API_KEY,

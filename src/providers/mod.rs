@@ -93,6 +93,7 @@ pub mod vercel;
 pub mod volcengine;
 pub mod vultr;
 pub mod websupport;
+pub mod wedos;
 #[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
 pub mod yandexcloud;
 pub mod zoneeu;

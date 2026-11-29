@@ -456,6 +456,34 @@ pub(crate) fn build_caa(flags: u8, tag: &str, value: &str) -> crate::Result<CAAR
     }
 }
 
+pub(crate) fn format_caa(record: CAARecord) -> String {
+    let (flags, tag, value) = record.decompose();
+    format!(
+        "{flags} {tag} \"{}\"",
+        value.replace('\\', "\\\\").replace('"', "\\\"")
+    )
+}
+
+pub(crate) fn parse_caa(content: &str) -> crate::Result<DnsRecord> {
+    fn split_token(value: &str) -> Option<(&str, &str)> {
+        let value = value.trim_start();
+        let end = value.find(char::is_whitespace)?;
+        Some((&value[..end], value[end..].trim_start()))
+    }
+
+    let (flags, rest) = split_token(content)
+        .ok_or_else(|| Error::Parse(format!("invalid CAA record: {content}")))?;
+    let flags = flags
+        .parse::<u8>()
+        .map_err(|err| Error::Parse(format!("invalid CAA flags: {err}")))?;
+    let (tag, value) =
+        split_token(rest).ok_or_else(|| Error::Parse(format!("invalid CAA record: {content}")))?;
+    if value.is_empty() {
+        return Err(Error::Parse(format!("invalid CAA record: {content}")));
+    }
+    build_caa(flags, &tag.to_ascii_lowercase(), &unquote_txt(value)).map(DnsRecord::CAA)
+}
+
 pub(crate) fn split_caa_value(value: &str) -> (Option<String>, Vec<KeyValue>) {
     let mut parts = value.split(';').map(str::trim);
     let name = match parts.next().unwrap_or("") {

@@ -86,6 +86,7 @@ and over 70 cloud, registrar, and self-hosted DNS provider APIs. It was designed
 | [Volcano Engine](https://www.volcengine.com/) | `new_volcengine` | HMAC-SHA256 |
 | [Vultr](https://www.vultr.com/) | `new_vultr` | |
 | [Websupport](https://www.websupport.sk/) | `new_websupport` | HMAC-SHA1 |
+| [WEDOS](https://www.wedos.com/) | `new_wedos` | REST v2 token (`wdns` scope); not atomic, a change commits all pending zone edits |
 | [Yandex Cloud DNS](https://cloud.yandex.com/services/dns) | `new_yandexcloud` | PS256 JWT |
 | [Zone.eu](https://www.zone.eu/) | `new_zoneeu` | ZoneID API |
 

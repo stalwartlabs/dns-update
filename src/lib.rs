@@ -44,6 +44,7 @@ use providers::{
     regfish::RegfishProvider, rfc2136::Rfc2136Provider, route53::Route53Provider,
     scaleway::ScalewayProvider, spaceship::SpaceshipProvider, tencentcloud::TencentCloudProvider,
     vercel::VercelProvider, vultr::VultrProvider, websupport::WebSupportProvider,
+    wedos::WedosProvider,
 };
 
 use providers::{
@@ -240,6 +241,7 @@ pub enum DnsUpdater {
     Porkbun(PorkBunProvider),
     Spaceship(SpaceshipProvider),
     WebSupport(WebSupportProvider),
+    Wedos(WedosProvider),
     DNSimple(DNSimpleProvider),
     GandiV5(GandiV5Provider),
     Godaddy(GodaddyProvider),
