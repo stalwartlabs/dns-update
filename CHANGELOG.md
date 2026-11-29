@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.6.4] - Unreleased
+
+### Fixed
+- Infomaniak: match zone apex records, which the API lists with source `.`, and compare hostname targets without the trailing dot; apex MX and SPF updates failed with `dns_record_already_exists`. MX records listed by `list_rrset` now read the priority from the target.
+
 ## [0.6.3] - 2026-11-23
 
 ### Added
