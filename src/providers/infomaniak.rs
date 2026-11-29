@@ -76,11 +76,20 @@ struct RecordPayload<'a> {
 const ERR_DKIM_TYPE: &str = "choose_dkim_type";
 const ERR_SPF_SINGLETON: &str = "you_can_only_add_one_spf_save_for_each_dns_zone";
 const SPF_TOKEN: &str = "v=spf1";
+const APEX_SOURCE: &str = ".";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WireRecord {
     target: String,
     priority: Option<u16>,
+}
+
+impl ExistingRecord {
+    fn has_source(&self, source: &str) -> bool {
+        self.source == source
+            || (source.is_empty() && self.source == APEX_SOURCE)
+            || self.source_idn.as_deref() == Some(source)
+    }
 }
 
 impl InfomaniakProvider {
@@ -123,7 +132,10 @@ impl InfomaniakProvider {
 
         let mut to_add = Vec::new();
         for wire in desired {
-            if let Some(idx) = existing_pool.iter().position(|r| matches_wire(r, &wire)) {
+            if let Some(idx) = existing_pool
+                .iter()
+                .position(|r| matches_wire(r, &wire, record_type))
+            {
                 existing_pool.swap_remove(idx);
             } else {
                 to_add.push(wire);
@@ -170,7 +182,7 @@ impl InfomaniakProvider {
         let dkim_type = is_dkim_owner(record_type.as_str(), &source).then_some("rsa");
 
         for wire in desired {
-            if existing.iter().any(|r| matches_wire(r, &wire)) {
+            if existing.iter().any(|r| matches_wire(r, &wire, record_type)) {
                 continue;
             }
             self.post_record(
@@ -206,7 +218,10 @@ impl InfomaniakProvider {
         let existing = filter_records(all_records, &source, record_type);
 
         for wire in to_remove {
-            if let Some(entry) = existing.iter().find(|r| matches_wire(r, &wire)) {
+            if let Some(entry) = existing
+                .iter()
+                .find(|r| matches_wire(r, &wire, record_type))
+            {
                 self.delete_record(&domain, entry.id).await?;
             }
         }
@@ -245,7 +260,7 @@ impl InfomaniakProvider {
             .into_iter()
             .find(|r| {
                 r.record_type.eq_ignore_ascii_case("TXT")
-                    && (r.source == source || r.source_idn.as_deref() == Some(source))
+                    && r.has_source(source)
                     && unquote_txt(&r.target).starts_with(SPF_TOKEN)
             })
             .map(|r| r.id)
@@ -383,10 +398,7 @@ fn filter_records(
     let type_str = record_type.as_str();
     records
         .into_iter()
-        .filter(|r| {
-            (r.source == source || r.source_idn.as_deref() == Some(source))
-                && r.record_type.eq_ignore_ascii_case(type_str)
-        })
+        .filter(|r| r.has_source(source) && r.record_type.eq_ignore_ascii_case(type_str))
         .collect()
 }
 
@@ -472,11 +484,15 @@ fn normalize_tlsa_wire(target: &str) -> String {
     }
 }
 
-fn matches_wire(existing: &ExistingRecord, wire: &WireRecord) -> bool {
-    let target_match = if existing.record_type == "TLSA" {
-        normalize_tlsa_wire(&existing.target) == normalize_tlsa_wire(&wire.target)
-    } else {
-        normalize_txt_wire(&existing.target) == normalize_txt_wire(&wire.target)
+fn matches_wire(existing: &ExistingRecord, wire: &WireRecord, record_type: DnsRecordType) -> bool {
+    let target_match = match record_type {
+        DnsRecordType::TLSA => {
+            normalize_tlsa_wire(&existing.target) == normalize_tlsa_wire(&wire.target)
+        }
+        DnsRecordType::MX | DnsRecordType::SRV | DnsRecordType::CNAME | DnsRecordType::NS => {
+            existing.target.trim_end_matches('.') == wire.target.trim_end_matches('.')
+        }
+        _ => normalize_txt_wire(&existing.target) == normalize_txt_wire(&wire.target),
     };
     if !target_match {
         return false;
@@ -557,15 +573,27 @@ fn decode_existing(
         ),
         DnsRecordType::CNAME => DnsRecord::CNAME(record.target.clone()),
         DnsRecordType::NS => DnsRecord::NS(record.target.clone()),
-        DnsRecordType::MX => DnsRecord::MX(MXRecord {
-            exchange: record.target.clone(),
-            priority: record.priority.unwrap_or(0),
-        }),
+        DnsRecordType::MX => DnsRecord::MX(parse_mx(record)?),
         DnsRecordType::TXT => DnsRecord::TXT(unquote_txt(&record.target)),
         DnsRecordType::SRV => DnsRecord::SRV(parse_srv(&record.target)?),
         DnsRecordType::CAA => DnsRecord::CAA(parse_caa(&record.target)?),
         DnsRecordType::TLSA => parse_tlsa(&record.target)?,
     })
+}
+
+fn parse_mx(record: &ExistingRecord) -> crate::Result<MXRecord> {
+    match record.target.split_once(' ') {
+        Some((priority, exchange)) => Ok(MXRecord {
+            exchange: exchange.trim().to_string(),
+            priority: priority
+                .parse()
+                .map_err(|e| Error::Parse(format!("invalid MX target {}: {e}", record.target)))?,
+        }),
+        None => Ok(MXRecord {
+            exchange: record.target.clone(),
+            priority: record.priority.unwrap_or(0),
+        }),
+    }
 }
 
 fn parse_srv(target: &str) -> crate::Result<SRVRecord> {

@@ -436,7 +436,10 @@ fn default_enabled() -> bool {
 }
 
 fn is_within_zone(name: &str, zone: &str) -> bool {
-    !zone.is_empty() && (name == zone || name.ends_with(&format!(".{zone}")))
+    !zone.is_empty()
+        && name
+            .strip_suffix(zone)
+            .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
 }
 
 fn subdomain(name: &str, zone_name: &str) -> crate::Result<String> {
