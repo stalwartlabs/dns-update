@@ -778,6 +778,224 @@ mod tests {
         update.assert();
     }
 
+    // SRV priority 0 must still be sent, and the trailing dot dropped from the target.
+    #[tokio::test]
+    async fn test_set_rrset_srv_priority_zero_is_sent() {
+        let mut server = mockito::Server::new_async().await;
+        let zone = mock_zone(&mut server);
+        let list = mock_records_find(&mut server, "_jmap._tcp.example.com", "SRV", json!([]));
+
+        let update = server
+            .mock("POST", "/zoneUpdate")
+            .match_body(Matcher::PartialJson(json!({
+                "recordsToAdd": [
+                    {
+                        "name": "_jmap._tcp.example.com",
+                        "type": "SRV",
+                        "content": "1 443 mail.example.com",
+                        "ttl": 3600,
+                        "priority": 0
+                    }
+                ]
+            })))
+            .with_status(200)
+            .with_body(ok_update_body())
+            .create();
+
+        let provider = setup_provider(server.url());
+        let result = provider
+            .set_rrset(
+                "_jmap._tcp.example.com.",
+                DnsRecordType::SRV,
+                3600,
+                vec![DnsRecord::SRV(SRVRecord {
+                    priority: 0,
+                    weight: 1,
+                    port: 443,
+                    target: "mail.example.com.".to_string(),
+                })],
+                "example.com",
+            )
+            .await;
+        assert!(result.is_ok(), "set_rrset returned: {result:?}");
+        zone.assert();
+        list.assert();
+        update.assert();
+    }
+
+    // hosting.de returns null priority and ttl; listing must still parse.
+    #[tokio::test]
+    async fn test_list_rrset_accepts_null_priority_and_ttl() {
+        let mut server = mockito::Server::new_async().await;
+        let zone = mock_zone(&mut server);
+        let list = mock_records_find(
+            &mut server,
+            "_25._tcp.mail.example.com",
+            "TLSA",
+            json!([
+                {
+                    "id": "rec-1",
+                    "name": "_25._tcp.mail.example.com",
+                    "type": "TLSA",
+                    "content": "3 1 1 aabb",
+                    "ttl": null,
+                    "priority": null
+                }
+            ]),
+        );
+
+        let provider = setup_provider(server.url());
+        let records = provider
+            .list_rrset(
+                "_25._tcp.mail.example.com",
+                DnsRecordType::TLSA,
+                "example.com",
+            )
+            .await
+            .expect("list_rrset");
+        assert_eq!(
+            records,
+            vec![DnsRecord::TLSA(TLSARecord {
+                cert_usage: TlsaCertUsage::DaneEe,
+                selector: TlsaSelector::Spki,
+                matching: TlsaMatching::Sha256,
+                cert_data: vec![0xaa, 0xbb],
+            })]
+        );
+        zone.assert();
+        list.assert();
+    }
+
+    // A CNAME given with a trailing dot matches the stored dotless target.
+    #[tokio::test]
+    async fn test_set_rrset_cname_with_trailing_dot_is_noop() {
+        let mut server = mockito::Server::new_async().await;
+        let zone = mock_zone(&mut server);
+        let list = mock_records_find(
+            &mut server,
+            "autoconfig.example.com",
+            "CNAME",
+            json!([
+                {
+                    "id": "rec-1",
+                    "name": "autoconfig.example.com",
+                    "type": "CNAME",
+                    "content": "mail.example.com",
+                    "ttl": 3600,
+                    "priority": null
+                }
+            ]),
+        );
+        let update = server.mock("POST", "/zoneUpdate").expect(0).create();
+
+        let provider = setup_provider(server.url());
+        let result = provider
+            .set_rrset(
+                "autoconfig.example.com.",
+                DnsRecordType::CNAME,
+                3600,
+                vec![DnsRecord::CNAME("mail.example.com.".to_string())],
+                "example.com",
+            )
+            .await;
+        assert!(result.is_ok(), "set_rrset returned: {result:?}");
+        zone.assert();
+        list.assert();
+        update.assert();
+    }
+
+    fn zone_find_with_status(status: &str) -> String {
+        json!({
+            "status": "success",
+            "errors": [],
+            "response": {
+                "data": [{"id": "zone-1", "name": "example.com", "status": status}]
+            }
+        })
+        .to_string()
+    }
+
+    // A zone blocked by a pending write is polled until it becomes active.
+    #[tokio::test]
+    async fn test_blocked_zone_is_polled_until_active() {
+        let mut server = mockito::Server::new_async().await;
+        let blocked = server
+            .mock("POST", "/zoneConfigsFind")
+            .with_status(200)
+            .with_body(zone_find_with_status("blocked"))
+            .expect(1)
+            .create();
+        let active = server
+            .mock("POST", "/zoneConfigsFind")
+            .with_status(200)
+            .with_body(zone_find_with_status("active"))
+            .expect(1)
+            .create();
+        let list = mock_records_find(&mut server, "www.example.com", "A", json!([]));
+
+        let provider = setup_provider(server.url()).with_blocked_backoff(
+            Duration::from_millis(1),
+            Duration::from_millis(2),
+            Duration::from_millis(10),
+        );
+        let records = provider
+            .list_rrset("www.example.com", DnsRecordType::A, "example.com")
+            .await
+            .expect("list_rrset");
+        assert!(records.is_empty());
+        blocked.assert();
+        active.assert();
+        list.assert();
+    }
+
+    // A zone that stays blocked fails once the wait budget is spent.
+    #[tokio::test]
+    async fn test_blocked_zone_gives_up_after_deadline() {
+        let mut server = mockito::Server::new_async().await;
+        let blocked = server
+            .mock("POST", "/zoneConfigsFind")
+            .with_status(200)
+            .with_body(zone_find_with_status("blocked"))
+            .expect(4)
+            .create();
+
+        let provider = setup_provider(server.url()).with_blocked_backoff(
+            Duration::from_millis(1),
+            Duration::from_millis(2),
+            Duration::from_millis(5),
+        );
+        let result = provider
+            .list_rrset("www.example.com", DnsRecordType::A, "example.com")
+            .await;
+        assert!(
+            matches!(&result, Err(Error::Api(msg)) if msg.contains("status=blocked")),
+            "got {result:?}"
+        );
+        blocked.assert();
+    }
+
+    // Any other inactive status fails at once.
+    #[tokio::test]
+    async fn test_disabled_zone_fails_without_polling() {
+        let mut server = mockito::Server::new_async().await;
+        let disabled = server
+            .mock("POST", "/zoneConfigsFind")
+            .with_status(200)
+            .with_body(zone_find_with_status("disabled"))
+            .expect(1)
+            .create();
+
+        let provider = setup_provider(server.url());
+        let result = provider
+            .list_rrset("www.example.com", DnsRecordType::A, "example.com")
+            .await;
+        assert!(
+            matches!(&result, Err(Error::Api(msg)) if msg.contains("status=disabled")),
+            "got {result:?}"
+        );
+        disabled.assert();
+    }
+
     #[tokio::test]
     async fn test_set_rrset_caa() {
         let mut server = mockito::Server::new_async().await;

@@ -684,6 +684,107 @@ mod tests {
         fetch_b.assert();
     }
 
+    // OVH returns TXT targets quoted; list_rrset must hand back the bare value.
+    #[tokio::test]
+    async fn test_list_rrset_unquotes_txt_targets() {
+        let mut server = mockito::Server::new_async().await;
+        let zone = mock_zone(&mut server);
+        let list = mock_list(&mut server, "TXT", "", json!([810, 811]));
+        let fetch_spf = mock_get_record(
+            &mut server,
+            810,
+            json!({
+                "id": 810,
+                "zone": "example.com",
+                "subDomain": "",
+                "fieldType": "TXT",
+                "target": "\"v=spf1 mx -all\"",
+                "ttl": 3600
+            }),
+        );
+        let fetch_split = mock_get_record(
+            &mut server,
+            811,
+            json!({
+                "id": 811,
+                "zone": "example.com",
+                "subDomain": "",
+                "fieldType": "TXT",
+                "target": "\"first part \" \"second part\"",
+                "ttl": 3600
+            }),
+        );
+
+        let mut provider = setup_provider();
+        provider.endpoint = server.url();
+
+        let records = provider
+            .list_rrset("example.com", DnsRecordType::TXT, "example.com")
+            .await
+            .expect("list_rrset returned err");
+
+        assert_eq!(records.len(), 2);
+        assert!(records.contains(&DnsRecord::TXT("v=spf1 mx -all".to_string())));
+        assert!(records.contains(&DnsRecord::TXT("first part second part".to_string())));
+        zone.assert();
+        list.assert();
+        fetch_spf.assert();
+        fetch_split.assert();
+    }
+
+    // A quoted TXT target equal to the wanted value is kept, not deleted and re-added.
+    #[tokio::test]
+    async fn test_set_rrset_matches_quoted_txt_target() {
+        let mut server = mockito::Server::new_async().await;
+        let zone = mock_zone(&mut server);
+        let list = mock_list(&mut server, "TXT", "", json!([820]));
+        let fetch = mock_get_record(
+            &mut server,
+            820,
+            json!({
+                "id": 820,
+                "zone": "example.com",
+                "subDomain": "",
+                "fieldType": "TXT",
+                "target": "\"v=spf1 mx -all\"",
+                "ttl": 3600
+            }),
+        );
+        let delete = server
+            .mock("DELETE", mockito::Matcher::Any)
+            .expect(0)
+            .create();
+        let create = server
+            .mock("POST", "/domain/zone/example.com/record")
+            .expect(0)
+            .create();
+        let refresh = server
+            .mock("POST", "/domain/zone/example.com/refresh")
+            .expect(0)
+            .create();
+
+        let mut provider = setup_provider();
+        provider.endpoint = server.url();
+
+        let result = provider
+            .set_rrset(
+                "example.com",
+                DnsRecordType::TXT,
+                3600,
+                vec![DnsRecord::TXT("v=spf1 mx -all".to_string())],
+                "example.com",
+            )
+            .await;
+
+        assert!(result.is_ok(), "set_rrset returned: {result:?}");
+        zone.assert();
+        list.assert();
+        fetch.assert();
+        delete.assert();
+        create.assert();
+        refresh.assert();
+    }
+
     #[tokio::test]
     async fn test_set_rrset_replaces_two_tlsa_at_same_owner() {
         let mut server = mockito::Server::new_async().await;

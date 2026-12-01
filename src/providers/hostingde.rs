@@ -17,16 +17,33 @@ use crate::{
     http::{HttpClient, HttpClientBuilder},
     utils::txt_chunks_to_text,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::{net::IpAddr, time::Duration};
 
 const DEFAULT_ENDPOINT: &str = "https://secure.hosting.de/api/dns/v1/json";
+
+const ZONE_STATUS_ACTIVE: &str = "active";
+const ZONE_STATUS_BLOCKED: &str = "blocked";
+
+const BLOCKED_ZONE_BACKOFF: BlockedZoneBackoff = BlockedZoneBackoff {
+    initial: Duration::from_secs(3),
+    max: Duration::from_secs(30),
+    total: Duration::from_secs(300),
+};
 
 #[derive(Clone)]
 pub struct HostingDeProvider {
     client: HttpClient,
     endpoint: String,
     api_key: String,
+    blocked_backoff: BlockedZoneBackoff,
+}
+
+#[derive(Clone, Copy)]
+struct BlockedZoneBackoff {
+    initial: Duration,
+    max: Duration,
+    total: Duration,
 }
 
 #[derive(Serialize, Debug)]
@@ -59,9 +76,9 @@ struct ZoneUpdateRequest<'a> {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct ZoneConfig {
     id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     status: String,
     #[serde(default, flatten)]
     extra: serde_json::Map<String, serde_json::Value>,
@@ -77,18 +94,26 @@ struct DnsRecordPayload {
     record_type: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     content: String,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[serde(
+        default,
+        deserialize_with = "null_as_default",
+        skip_serializing_if = "is_zero_u32"
+    )]
     ttl: u32,
-    #[serde(default, skip_serializing_if = "is_zero_u16")]
-    priority: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    priority: Option<u16>,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
 
-fn is_zero_u16(v: &u16) -> bool {
-    *v == 0
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
 #[derive(Deserialize, Debug)]
@@ -128,6 +153,24 @@ impl HostingDeProvider {
             client,
             endpoint: DEFAULT_ENDPOINT.to_string(),
             api_key: api_key.as_ref().to_string(),
+            blocked_backoff: BLOCKED_ZONE_BACKOFF,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_blocked_backoff(
+        self,
+        initial: Duration,
+        max: Duration,
+        total: Duration,
+    ) -> Self {
+        Self {
+            blocked_backoff: BlockedZoneBackoff {
+                initial,
+                max,
+                total,
+            },
+            ..self
         }
     }
 
@@ -285,6 +328,28 @@ impl HostingDeProvider {
     }
 
     async fn fetch_zone_config(&self, zone_name: &str) -> crate::Result<ZoneConfig> {
+        let backoff = self.blocked_backoff;
+        let mut delay = backoff.initial;
+        let mut waited = Duration::ZERO;
+        loop {
+            let mut config = self.find_zone_config(zone_name).await?;
+            if config.status == ZONE_STATUS_ACTIVE {
+                config.name = zone_name.to_string();
+                return Ok(config);
+            }
+            if config.status != ZONE_STATUS_BLOCKED || waited >= backoff.total {
+                return Err(Error::Api(format!(
+                    "hosting.de: zone {} is not active (status={})",
+                    zone_name, config.status
+                )));
+            }
+            tokio::time::sleep(delay).await;
+            waited += delay;
+            delay = delay.saturating_mul(2).min(backoff.max);
+        }
+    }
+
+    async fn find_zone_config(&self, zone_name: &str) -> crate::Result<ZoneConfig> {
         let body = ZoneConfigsFindRequest {
             auth_token: &self.api_key,
             filter: Filter {
@@ -309,24 +374,10 @@ impl HostingDeProvider {
             )));
         }
 
-        let mut zones = response.response.map(|r| r.data).unwrap_or_default();
-
-        if zones.is_empty() {
-            return Err(Error::Api(format!(
-                "hosting.de: zone {} not found",
-                zone_name
-            )));
-        }
-
-        let mut config = zones.remove(0);
-        if config.status != "active" {
-            return Err(Error::Api(format!(
-                "hosting.de: zone {} is not active (status={})",
-                zone_name, config.status
-            )));
-        }
-        config.name = zone_name.to_string();
-        Ok(config)
+        response
+            .response
+            .and_then(|r| r.data.into_iter().next())
+            .ok_or_else(|| Error::Api(format!("hosting.de: zone {} not found", zone_name)))
     }
 
     async fn fetch_records_at(
@@ -406,35 +457,44 @@ fn check_record_types(expected: DnsRecordType, records: &[DnsRecord]) -> crate::
 fn same_rdata(a: &DnsRecordPayload, b: &DnsRecordPayload) -> bool {
     a.record_type.eq_ignore_ascii_case(&b.record_type)
         && a.content == b.content
-        && a.priority == b.priority
+        && a.priority.unwrap_or_default() == b.priority.unwrap_or_default()
 }
 
 fn record_to_payload(record: &DnsRecord, name: &str, ttl: u32) -> crate::Result<DnsRecordPayload> {
     let (record_type, content, priority) = match record {
-        DnsRecord::A(addr) => ("A", addr.to_string(), 0u16),
-        DnsRecord::AAAA(addr) => ("AAAA", addr.to_string(), 0),
-        DnsRecord::CNAME(value) => ("CNAME", value.clone(), 0),
-        DnsRecord::NS(value) => ("NS", value.clone(), 0),
-        DnsRecord::MX(mx) => ("MX", mx.exchange.clone(), mx.priority),
+        DnsRecord::A(addr) => ("A", addr.to_string(), None),
+        DnsRecord::AAAA(addr) => ("AAAA", addr.to_string(), None),
+        DnsRecord::CNAME(value) => ("CNAME", value.into_name().into_owned(), None),
+        DnsRecord::NS(value) => ("NS", value.into_name().into_owned(), None),
+        DnsRecord::MX(mx) => (
+            "MX",
+            mx.exchange.as_str().into_name().into_owned(),
+            Some(mx.priority),
+        ),
         DnsRecord::TXT(value) => {
             let mut out = String::new();
             txt_chunks_to_text(&mut out, value, " ");
-            ("TXT", out, 0)
+            ("TXT", out, None)
         }
         DnsRecord::SRV(srv) => (
             "SRV",
-            format!("{} {} {}", srv.weight, srv.port, srv.target),
-            srv.priority,
+            format!(
+                "{} {} {}",
+                srv.weight,
+                srv.port,
+                srv.target.as_str().into_name()
+            ),
+            Some(srv.priority),
         ),
         DnsRecord::CAA(caa) => {
             let (flags, tag, value) = caa.clone().decompose();
             (
                 "CAA",
                 format!("{} {} \"{}\"", flags, tag, value.replace('"', "\\\"")),
-                0,
+                None,
             )
         }
-        DnsRecord::TLSA(tlsa) => ("TLSA", format!("{}", tlsa), 0),
+        DnsRecord::TLSA(tlsa) => ("TLSA", format!("{}", tlsa), None),
     };
 
     Ok(DnsRecordPayload {
@@ -478,10 +538,12 @@ fn payload_to_record(payload: &DnsRecordPayload) -> crate::Result<DnsRecord> {
         "NS" => Ok(DnsRecord::NS(payload.content.clone())),
         "MX" => Ok(DnsRecord::MX(MXRecord {
             exchange: payload.content.clone(),
-            priority: payload.priority,
+            priority: payload.priority.unwrap_or_default(),
         })),
         "TXT" => Ok(DnsRecord::TXT(unquote_txt(&payload.content))),
-        "SRV" => parse_srv(&payload.content, payload.priority).map(DnsRecord::SRV),
+        "SRV" => {
+            parse_srv(&payload.content, payload.priority.unwrap_or_default()).map(DnsRecord::SRV)
+        }
         "CAA" => parse_caa(&payload.content).map(DnsRecord::CAA),
         "TLSA" => parse_tlsa(&payload.content),
         other => Err(Error::Parse(format!("unsupported record type: {other}"))),

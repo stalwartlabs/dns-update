@@ -12,7 +12,7 @@
 use crate::http::{HttpClient, HttpClientBuilder};
 use crate::utils::split_caa_value;
 use crate::utils::{
-    decode_hex, tlsa_cert_usage_from_u8, tlsa_matching_from_u8, tlsa_selector_from_u8,
+    decode_hex, tlsa_cert_usage_from_u8, tlsa_matching_from_u8, tlsa_selector_from_u8, unquote_txt,
 };
 use crate::{
     CAARecord, DnsRecord, DnsRecordType, Error, IntoFqdn, MXRecord, SRVRecord, TLSARecord, crypto,
@@ -480,6 +480,7 @@ fn target_equivalent(existing: &OvhRecordBody, wanted: &OvhRecordFormat) -> bool
             normalize_priority_target(&existing.target) == normalize_priority_target(&wanted.target)
         }
         "TLSA" => existing.target.eq_ignore_ascii_case(&wanted.target),
+        "TXT" => unquote_txt(&existing.target) == wanted.target,
         _ => false,
     }
 }
@@ -509,7 +510,7 @@ fn parse_ovh_target(record_type: DnsRecordType, target: &str) -> crate::Result<D
             .map_err(|e| Error::Parse(format!("invalid AAAA target {}: {}", target, e))),
         DnsRecordType::CNAME => Ok(DnsRecord::CNAME(target.to_string())),
         DnsRecordType::NS => Ok(DnsRecord::NS(target.to_string())),
-        DnsRecordType::TXT => Ok(DnsRecord::TXT(target.to_string())),
+        DnsRecordType::TXT => Ok(DnsRecord::TXT(unquote_txt(target))),
         DnsRecordType::MX => {
             let mut parts = target.splitn(2, char::is_whitespace);
             let priority = parts
