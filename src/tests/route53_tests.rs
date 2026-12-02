@@ -78,6 +78,12 @@ fn rrset_xml(name: &str, rtype: &str, ttl: u32, values: &[&str]) -> String {
     )
 }
 
+fn alias_rrset_xml(name: &str, rtype: &str, target: &str) -> String {
+    format!(
+        "<ResourceRecordSet><Name>{name}</Name><Type>{rtype}</Type><AliasTarget><HostedZoneId>Z2FDTNDATAQYW2</HostedZoneId><DNSName>{target}</DNSName><EvaluateTargetHealth>false</EvaluateTargetHealth></AliasTarget></ResourceRecordSet>"
+    )
+}
+
 fn change_response_xml() -> &'static str {
     r#"<?xml version="1.0" encoding="UTF-8"?>
 <ChangeResourceRecordSetsResponse xmlns="https://route53.amazonaws.com/doc/2013-04-01/">
@@ -606,6 +612,92 @@ async fn test_list_rrset_cross_type_isolation() {
         .unwrap();
     assert_eq!(result, vec![DnsRecord::A("1.1.1.1".parse().unwrap())]);
     list.assert();
+}
+
+#[tokio::test]
+async fn test_list_rrset_tolerates_alias_record_sets() {
+    let mut server = mockito::Server::new_async().await;
+    let body = list_response_xml(&format!(
+        "{}{}{}",
+        rrset_xml("example.com.", "TXT", 300, &["\"v=spf1 mx -all\""]),
+        alias_rrset_xml("audit.example.com.", "A", "d111111abcdef8.cloudfront.net."),
+        rrset_xml("mail.example.com.", "A", 300, &["1.1.1.1"]),
+    ));
+    let list = mock_list(&mut server, "example.com.", "TXT", body);
+
+    let provider = setup_provider(server.url());
+    let result = provider
+        .list_rrset("example.com", DnsRecordType::TXT, "example.com")
+        .await
+        .unwrap();
+    assert_eq!(result, vec![DnsRecord::TXT("v=spf1 mx -all".to_string())]);
+    list.assert();
+}
+
+#[tokio::test]
+async fn test_add_to_rrset_creates_when_page_has_only_alias_record_sets() {
+    let mut server = mockito::Server::new_async().await;
+    let body = list_response_xml(&format!(
+        "{}{}",
+        alias_rrset_xml("*.example.com.", "A", "lb.example.net."),
+        alias_rrset_xml("audit.example.com.", "A", "d111111abcdef8.cloudfront.net."),
+    ));
+    let list = mock_list(&mut server, "example.com.", "TXT", body);
+    let change = mock_change(
+        &mut server,
+        vec![
+            r"<Action>UPSERT</Action>".to_string(),
+            r"<Name>example\.com\.</Name>".to_string(),
+            r"<TTL>300</TTL>".to_string(),
+            r"v=spf1 mx -all".to_string(),
+        ],
+    );
+
+    let provider = setup_provider(server.url());
+    let result = provider
+        .add_to_rrset(
+            "example.com",
+            DnsRecordType::TXT,
+            300,
+            vec![DnsRecord::TXT("v=spf1 mx -all".to_string())],
+            "example.com",
+        )
+        .await;
+
+    assert!(result.is_ok(), "add_to_rrset returned: {result:?}");
+    list.assert();
+    change.assert();
+}
+
+#[tokio::test]
+async fn test_set_rrset_empty_leaves_alias_record_set_alone() {
+    let mut server = mockito::Server::new_async().await;
+    let list = mock_list(
+        &mut server,
+        "www.example.com.",
+        "A",
+        list_response_xml(&alias_rrset_xml(
+            "www.example.com.",
+            "A",
+            "d111111abcdef8.cloudfront.net.",
+        )),
+    );
+    let no_post = server.mock("POST", Matcher::Any).expect(0).create();
+
+    let provider = setup_provider(server.url());
+    let result = provider
+        .set_rrset(
+            "www.example.com",
+            DnsRecordType::A,
+            300,
+            vec![],
+            "example.com",
+        )
+        .await;
+
+    assert!(result.is_ok(), "set_rrset returned: {result:?}");
+    list.assert();
+    no_post.assert();
 }
 
 #[tokio::test]

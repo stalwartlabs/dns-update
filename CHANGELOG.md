@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- Route53: accept alias record sets, which have no `TTL` and no `ResourceRecords`, in `ListResourceRecordSets` responses. Every RRSet operation on a name failed with `XML parsing error: missing field TTL` when the listed page contained an alias record. Alias record sets are never returned, merged or deleted.
+
 ## [0.6.4] - 2026-11-29
 
 ### Added
