@@ -18,6 +18,10 @@ mod tests {
     use mockito::{Matcher, Mock, ServerGuard};
     use serde_json::{Value, json};
     use std::time::Duration;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
 
     const AUTH: &str = "Bearer rest-key";
     const REVISION: &str = "2b1c0f6e-7d3a-4c1e-9f0a-3e5b8d2c1a00";
@@ -542,5 +546,40 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(err, Error::Api(msg) if msg.contains("validationError")));
+    }
+
+    // netcup only accepts the header name spelled exactly `Authorization`
+    #[tokio::test]
+    async fn sends_title_case_authorization_header() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut buf).await.unwrap();
+                assert_ne!(n, 0, "connection closed before end of headers");
+                request.extend_from_slice(&buf[..n]);
+            }
+            let body = r#"{"success":false,"errors":[],"messages":[],"meta":null,"result":null}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            String::from_utf8(request).unwrap()
+        });
+
+        let _ = NetcupRestProvider::new("rest-key", Some(Duration::from_secs(5)))
+            .with_endpoint(&endpoint)
+            .list_rrset("example.com", DnsRecordType::MX, "example.com")
+            .await;
+
+        let request = server.await.unwrap();
+        assert!(
+            request.contains("\r\nAuthorization: Bearer rest-key\r\n"),
+            "{request}"
+        );
     }
 }

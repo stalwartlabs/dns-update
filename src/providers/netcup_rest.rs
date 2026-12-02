@@ -128,6 +128,7 @@ impl NetcupRestProvider {
             .with_header("Authorization", format!("Bearer {}", api_key.as_ref()))
             .with_header("Accept", "application/json")
             .with_timeout(timeout)
+            .with_title_case_headers()
             .build();
         Self {
             client,

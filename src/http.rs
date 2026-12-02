@@ -11,7 +11,7 @@
 
 use crate::Error;
 use reqwest::{
-    Client, Method,
+    Client, ClientBuilder, Method,
     header::{CONTENT_TYPE, HeaderMap, HeaderValue},
     redirect::Policy,
 };
@@ -22,6 +22,13 @@ use std::time::Duration;
 pub struct HttpClientBuilder {
     timeout: Duration,
     headers: HeaderMap<HeaderValue>,
+    header_case: HeaderCase,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeaderCase {
+    Lower,
+    Title,
 }
 
 #[derive(Debug, Clone)]
@@ -53,6 +60,7 @@ impl HttpClientBuilder {
         Self {
             timeout: Duration::from_secs(30),
             headers,
+            header_case: HeaderCase::Lower,
         }
     }
 
@@ -82,10 +90,20 @@ impl HttpClientBuilder {
         self
     }
 
+    pub fn with_title_case_headers(mut self) -> Self {
+        self.header_case = HeaderCase::Title;
+        self
+    }
+
     pub fn build(self) -> HttpClient {
+        let builder = client_builder(Some(self.timeout));
+        let builder = match self.header_case {
+            HeaderCase::Lower => builder,
+            HeaderCase::Title => builder.http1_title_case_headers(),
+        };
         HttpClient {
             headers: self.headers,
-            client: build_client(Some(self.timeout)),
+            client: builder.build().unwrap_or_default(),
         }
     }
 }
@@ -262,12 +280,16 @@ impl HttpRequest {
     }
 }
 
-pub(crate) fn try_build_client(timeout: Option<Duration>) -> crate::Result<Client> {
-    let mut builder = Client::builder().redirect(Policy::none());
-    if let Some(timeout) = timeout {
-        builder = builder.timeout(timeout);
+fn client_builder(timeout: Option<Duration>) -> ClientBuilder {
+    let builder = Client::builder().redirect(Policy::none());
+    match timeout {
+        Some(timeout) => builder.timeout(timeout),
+        None => builder,
     }
-    builder
+}
+
+pub(crate) fn try_build_client(timeout: Option<Duration>) -> crate::Result<Client> {
+    client_builder(timeout)
         .build()
         .map_err(|err| Error::Client(format!("Failed to build HTTP client: {err}")))
 }
