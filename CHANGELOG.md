@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org/).
 
-## [0.6.5] - Unreleased
+## [0.6.5] - 2026-12-03
 
 ### Fixed
 - OVH: unquote TXT targets, which OVH returns quoted, when listing and comparing records; existing SPF records were not recognised, so each update added another one.
