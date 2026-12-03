@@ -21,6 +21,7 @@ use quick_xml::de::from_str;
 use quick_xml::se::to_string;
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Client, Response};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::net::AddrParseError;
@@ -118,7 +119,7 @@ impl Route53Provider {
             let rrset = ResourceRecordSet::new(
                 name.to_string(),
                 record_type.as_str().to_string(),
-                ttl as i64,
+                Some(ttl as i64),
                 resource_records,
             );
             let change_batch = ChangeBatch {
@@ -157,7 +158,7 @@ impl Route53Provider {
 
         let (mut union, effective_ttl): (Vec<ResourceRecord>, i64) =
             if let Some(existing) = existing_rrset {
-                let existing_ttl = existing.ttl;
+                let existing_ttl = existing.ttl.unwrap_or(ttl as i64);
                 (existing.resource_records.resource_records, existing_ttl)
             } else {
                 (Vec::new(), ttl as i64)
@@ -172,7 +173,7 @@ impl Route53Provider {
         let rrset = ResourceRecordSet::new(
             name.to_string(),
             record_type.as_str().to_string(),
-            effective_ttl,
+            Some(effective_ttl),
             ResourceRecords {
                 resource_records: union,
             },
@@ -374,6 +375,7 @@ impl Route53Provider {
         Ok(rrsets.into_iter().find(|r| {
             r.type_ == type_str
                 && r.set_identifier.is_none()
+                && r.alias_target.is_none()
                 && names_match(&r.name, &normalized_name)
         }))
     }
@@ -874,10 +876,12 @@ struct ResourceRecordSet {
     name: String,
     #[serde(rename = "Type")]
     type_: String,
-    #[serde(rename = "TTL")]
-    ttl: i64,
-    #[serde(rename = "ResourceRecords")]
+    #[serde(rename = "TTL", default, skip_serializing_if = "Option::is_none")]
+    ttl: Option<i64>,
+    #[serde(rename = "ResourceRecords", default)]
     resource_records: ResourceRecords,
+    #[serde(rename = "AliasTarget", default, skip_serializing)]
+    alias_target: Option<IgnoredAny>,
     #[serde(rename = "SetIdentifier", skip_serializing_if = "Option::is_none")]
     set_identifier: Option<String>,
     #[serde(rename = "Weight", skip_serializing_if = "Option::is_none")]
@@ -896,12 +900,18 @@ struct ResourceRecordSet {
 }
 
 impl ResourceRecordSet {
-    fn new(name: String, type_: String, ttl: i64, resource_records: ResourceRecords) -> Self {
+    fn new(
+        name: String,
+        type_: String,
+        ttl: Option<i64>,
+        resource_records: ResourceRecords,
+    ) -> Self {
         Self {
             name,
             type_,
             ttl,
             resource_records,
+            alias_target: None,
             set_identifier: None,
             weight: None,
             region: None,
@@ -912,7 +922,7 @@ impl ResourceRecordSet {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
 struct ResourceRecords {
     #[serde(rename = "ResourceRecord", default)]
     resource_records: Vec<ResourceRecord>,
@@ -1015,7 +1025,7 @@ mod tests {
                         resource_record_set: ResourceRecordSet::new(
                             "example.com".to_string(),
                             "A".to_string(),
-                            300,
+                            Some(300),
                             ResourceRecords {
                                 resource_records: vec![ResourceRecord {
                                     value: "127.0.0.1".to_string(),

@@ -2,12 +2,13 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org/).
 
-## [0.6.5] - 2026-12-01
+## [0.6.5] - Unreleased
 
 ### Fixed
 - OVH: unquote TXT targets, which OVH returns quoted, when listing and comparing records; existing SPF records were not recognised, so each update added another one.
 - hosting.de: always send the priority of MX and SRV records, which was dropped when 0 and made SRV updates fail with error 48208; accept `null` priority, TTL and zone status in responses; wait while a zone is `blocked` by a pending change instead of failing; send CNAME, NS, MX and SRV targets without the trailing dot so existing records match.
 - netcup: send the `Authorization` header in title case; netcup's REST API ignores the lowercase header name and failed every request with "Authentication token was not passed".
+- Route53: accept alias record sets, which have no `TTL` or `ResourceRecords`, in `ListResourceRecordSets` responses; RRSet operations failed with `missing field TTL` when the listed page contained one. Alias record sets are never returned, merged or deleted.
 
 ## [0.6.4] - 2026-11-29
 
