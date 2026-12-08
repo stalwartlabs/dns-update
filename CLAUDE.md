@@ -327,7 +327,8 @@ crate is feature-flagged where relevant.
 
 - `tokio` (`rt`, `net`, plus `full` in dev).
 - `hickory-net`, `hickory-proto` (DNS protocol).
-- `reqwest` (with `http2`, `gzip`, `deflate`, `json`).
+- `reqwest` (with `json`; `http2` via the `http2` feature, `gzip` and
+  `deflate` via the `compression` feature, both on by default).
 - `serde`, `serde_json`, `serde_urlencoded`.
 - `quick-xml` (XML serde for Route53; also use for SOAP-ish APIs).
 - `base64`, `hex`.
