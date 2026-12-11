@@ -7,6 +7,9 @@ All notable changes to this project will be documented in this file. This projec
 ### Changed
 - reqwest's `http2`, `gzip` and `deflate` features moved behind the new `http2` and `compression` crate features, both on by default. Crates that disable default features no longer have them forced onto every reqwest client in their build; add the features back to keep HTTP/2 and response compression.
 
+### Fixed
+- Cloudflare: find zones of internationalized domains, whose names the API returns in Unicode, and compare zone names ignoring ASCII case; DNS-01 challenges and record updates for IDN domains failed with "No Cloudflare zone found".
+
 ## [0.6.5] - 2026-12-03
 
 ### Fixed

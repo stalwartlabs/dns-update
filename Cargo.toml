@@ -53,6 +53,7 @@ aws-lc-rs = { version = "1.18", optional = true }
 rustls = { version = "0.23", default-features = false, optional = true }
 quick-xml = { version = "0.42", features = ["serialize"] }
 jiff = { version = "0.2.37", default-features = false, features = ["std"] }
+idna = "1.1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }

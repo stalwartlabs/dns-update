@@ -19,6 +19,7 @@ use crate::{
     http::{HttpClient, HttpClientBuilder},
     utils::txt_chunks_to_text,
 };
+use idna::domain_to_ascii;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -156,7 +157,12 @@ impl CloudflareProvider {
                 .send_with_retry::<ApiResult<Vec<IdMap>>>(3)
                 .await
                 .and_then(|r| r.unwrap_response("list zones"))?;
-            if let Some(zone) = zones.into_iter().find(|zone| zone.name == candidate) {
+            if let Some(zone) = zones.into_iter().find(|zone| {
+                zone.name.eq_ignore_ascii_case(candidate)
+                    || (!zone.name.is_ascii()
+                        && domain_to_ascii(&zone.name)
+                            .is_ok_and(|ascii| ascii.eq_ignore_ascii_case(candidate)))
+            }) {
                 return Ok(zone.id);
             }
             match candidate.split_once('.') {

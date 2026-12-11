@@ -28,9 +28,13 @@ mod tests {
     }
 
     fn mock_zone_lookup(server: &mut ServerGuard, zone_name: &str) -> Mock {
+        mock_zone_lookup_named(server, zone_name, zone_name)
+    }
+
+    fn mock_zone_lookup_named(server: &mut ServerGuard, query: &str, zone_name: &str) -> Mock {
         server
             .mock("GET", "/zones")
-            .match_query(Matcher::UrlEncoded("name".into(), zone_name.into()))
+            .match_query(Matcher::UrlEncoded("name".into(), query.into()))
             .match_header("authorization", "Bearer test_token")
             .with_status(200)
             .with_header("content-type", "application/json")
@@ -511,6 +515,110 @@ mod tests {
         zone_hit.assert();
         list.assert();
         create.assert();
+    }
+
+    // Cloudflare returns IDN zone names in Unicode for a Punycode name filter
+    #[tokio::test]
+    async fn test_obtain_zone_id_matches_unicode_zone_name() {
+        let mut server = mockito::Server::new_async().await;
+
+        let zone_miss = server
+            .mock("GET", "/zones")
+            .match_query(Matcher::UrlEncoded(
+                "name".into(),
+                "mail.xn--bcher-kva.example".into(),
+            ))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"errors":[],"success":true,"result":[]}"#)
+            .create();
+        let zone_hit =
+            mock_zone_lookup_named(&mut server, "xn--bcher-kva.example", "bücher.example");
+        let list = mock_list(
+            &mut server,
+            "_acme-challenge.mail.xn--bcher-kva.example",
+            "TXT",
+            ok_result(json!([])),
+        );
+        let create = server
+            .mock("POST", format!("/zones/{ZONE_ID}/dns_records").as_str())
+            .match_body(Matcher::PartialJson(json!({
+                "name": "_acme-challenge.mail.xn--bcher-kva.example",
+                "type": "TXT",
+            })))
+            .with_status(200)
+            .with_body(ok_body())
+            .create();
+
+        let provider = setup_provider(server.url());
+        let result = provider
+            .set_rrset(
+                "_acme-challenge.mail.xn--bcher-kva.example",
+                DnsRecordType::TXT,
+                60,
+                vec![DnsRecord::TXT("token".to_string())],
+                "mail.xn--bcher-kva.example",
+            )
+            .await;
+
+        assert!(result.is_ok(), "set_rrset returned: {result:?}");
+        zone_miss.assert();
+        zone_hit.assert();
+        list.assert();
+        create.assert();
+    }
+
+    // Zone names are compared ignoring ASCII case
+    #[tokio::test]
+    async fn test_obtain_zone_id_ignores_zone_name_case() {
+        let mut server = mockito::Server::new_async().await;
+        let zone = mock_zone_lookup_named(&mut server, "example.com", "Example.COM");
+        let list = mock_list(&mut server, "host.example.com", "A", ok_result(json!([])));
+        let create = server
+            .mock("POST", format!("/zones/{ZONE_ID}/dns_records").as_str())
+            .with_status(200)
+            .with_body(ok_body())
+            .create();
+
+        let provider = setup_provider(server.url());
+        let result = provider
+            .set_rrset(
+                "host.example.com",
+                DnsRecordType::A,
+                3600,
+                vec![DnsRecord::A("1.2.3.4".parse().unwrap())],
+                "example.com",
+            )
+            .await;
+
+        assert!(result.is_ok(), "set_rrset returned: {result:?}");
+        zone.assert();
+        list.assert();
+        create.assert();
+    }
+
+    // A Unicode zone name for a different domain is not a match
+    #[tokio::test]
+    async fn test_obtain_zone_id_rejects_other_unicode_zone() {
+        let mut server = mockito::Server::new_async().await;
+        let zone = mock_zone_lookup_named(&mut server, "xn--bcher-kva.example", "bücherei.example");
+
+        let provider = setup_provider(server.url());
+        let result = provider
+            .set_rrset(
+                "host.xn--bcher-kva.example",
+                DnsRecordType::A,
+                3600,
+                vec![DnsRecord::A("1.2.3.4".parse().unwrap())],
+                "xn--bcher-kva.example",
+            )
+            .await;
+
+        assert!(
+            matches!(&result, Err(Error::Api(msg)) if msg.contains("No Cloudflare zone found")),
+            "set_rrset returned: {result:?}"
+        );
+        zone.assert();
     }
 
     #[tokio::test]
