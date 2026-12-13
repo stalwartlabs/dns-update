@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org/).
 
-## [0.6.6] - Unreleased
+## [0.6.6] - 2026-12-13
 
 ### Changed
 - reqwest's `http2`, `gzip` and `deflate` features moved behind the new `http2` and `compression` crate features, both on by default. Crates that disable default features no longer have them forced onto every reqwest client in their build; add the features back to keep HTTP/2 and response compression.
