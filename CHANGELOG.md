@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.6.7] - 2026-12-29
+
+### Fixed
+- RFC 2136: updates of a name outside the given zone return an error that names both, where they panicked before.
+
 ## [0.6.6] - 2026-12-13
 
 ### Changed

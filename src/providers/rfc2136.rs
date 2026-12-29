@@ -102,6 +102,19 @@ impl Rfc2136Provider {
         }
     }
 
+    fn owner_in_zone<'x, 'y>(
+        name: impl IntoFqdn<'x>,
+        origin: impl IntoFqdn<'y>,
+    ) -> crate::Result<(Name, Name)> {
+        let owner = Name::from_str_relaxed(name.into_name().as_ref())?;
+        let zone = Name::from_str_relaxed(origin.into_fqdn().as_ref())?;
+        if zone.zone_of(&owner) {
+            Ok((owner, zone))
+        } else {
+            Err(Error::Api(format!("{owner} is not in the zone {zone}")))
+        }
+    }
+
     pub(crate) async fn set_rrset(
         &self,
         name: impl IntoFqdn<'_>,
@@ -110,8 +123,7 @@ impl Rfc2136Provider {
         records: Vec<DnsRecord>,
         origin: impl IntoFqdn<'_>,
     ) -> crate::Result<()> {
-        let owner = Name::from_str_relaxed(name.into_name().as_ref())?;
-        let zone = Name::from_str_relaxed(origin.into_fqdn().as_ref())?;
+        let (owner, zone) = Self::owner_in_zone(name, origin)?;
         let rtype: RecordType = record_type.into();
 
         let mut client = self.connect().await?;
@@ -145,8 +157,7 @@ impl Rfc2136Provider {
         if records.is_empty() {
             return Ok(());
         }
-        let owner = Name::from_str_relaxed(name.into_name().as_ref())?;
-        let zone = Name::from_str_relaxed(origin.into_fqdn().as_ref())?;
+        let (owner, zone) = Self::owner_in_zone(name, origin)?;
         let rtype: RecordType = record_type.into();
         let rrset = build_rrset(owner, rtype, ttl, records)?;
 
@@ -168,8 +179,7 @@ impl Rfc2136Provider {
         if records.is_empty() {
             return Ok(());
         }
-        let owner = Name::from_str_relaxed(name.into_name().as_ref())?;
-        let zone = Name::from_str_relaxed(origin.into_fqdn().as_ref())?;
+        let (owner, zone) = Self::owner_in_zone(name, origin)?;
         let rtype: RecordType = record_type.into();
         let rrset = build_rrset(owner, rtype, 0, records)?;
 

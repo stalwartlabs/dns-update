@@ -214,6 +214,28 @@ async fn signed_update_via_hickory_udp(record_name: &str, txt_value: &str) {
     );
 }
 
+// Names outside the zone are refused before anything is sent.
+#[tokio::test]
+async fn rejects_names_outside_the_zone() {
+    let provider = udp_provider();
+    let name = "_smtp._tls.example.org.";
+    let zone = "example.net";
+    let records = || vec![DnsRecord::TXT("v=TLSRPTv1".to_string())];
+    let txt = DnsRecordType::TXT;
+
+    for result in [
+        provider.set_rrset(name, txt, 60, records(), zone).await,
+        provider.set_rrset(name, txt, 60, Vec::new(), zone).await,
+        provider.add_to_rrset(name, txt, 60, records(), zone).await,
+        provider.remove_from_rrset(name, txt, records(), zone).await,
+    ] {
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "API error: _smtp._tls.example.org is not in the zone example.net."
+        );
+    }
+}
+
 #[tokio::test]
 async fn udp_tsig_baseline() {
     if !enabled() {
