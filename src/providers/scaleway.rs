@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, time::Duration};
 
 const DEFAULT_API_ENDPOINT: &str = "https://api.scaleway.com/domain/v2beta1";
+const LIST_PAGE_SIZE: usize = 100;
 
 #[derive(Clone)]
 pub struct ScalewayProvider {
@@ -74,11 +75,15 @@ struct RecordIdentifier {
 #[derive(Deserialize, Debug)]
 struct ListRecordsResponse {
     #[serde(default)]
+    total_count: usize,
+    #[serde(default)]
     records: Vec<ListedRecord>,
 }
 
 #[derive(Deserialize, Debug)]
 struct ListedRecord {
+    #[serde(default)]
+    name: String,
     #[serde(rename = "type")]
     record_type: String,
     data: String,
@@ -117,7 +122,7 @@ impl ScalewayProvider {
         check_record_types(record_type, &records)?;
         let zone = origin.into_name().into_owned();
         let fqdn = name.into_name().into_owned();
-        let short = strip_origin_from_name(&fqdn, &zone, Some("@"));
+        let short = strip_origin_from_name(&fqdn, &zone, Some(""));
         let rtype = record_type.as_str();
 
         let change = if records.is_empty() {
@@ -168,7 +173,7 @@ impl ScalewayProvider {
         }
         let zone = origin.into_name().into_owned();
         let fqdn = name.into_name().into_owned();
-        let short = strip_origin_from_name(&fqdn, &zone, Some("@"));
+        let short = strip_origin_from_name(&fqdn, &zone, Some(""));
 
         let entries = records
             .into_iter()
@@ -199,7 +204,7 @@ impl ScalewayProvider {
         }
         let zone = origin.into_name().into_owned();
         let fqdn = name.into_name().into_owned();
-        let short = strip_origin_from_name(&fqdn, &zone, Some("@"));
+        let short = strip_origin_from_name(&fqdn, &zone, Some(""));
         let rtype = record_type.as_str();
 
         let changes = records
@@ -235,20 +240,45 @@ impl ScalewayProvider {
     ) -> crate::Result<Vec<DnsRecord>> {
         let zone = origin.into_name().into_owned();
         let fqdn = name.into_name().into_owned();
-        let short = strip_origin_from_name(&fqdn, &zone, Some("@"));
+        let short = strip_origin_from_name(&fqdn, &zone, Some(""));
         let rtype = record_type.as_str();
 
-        let query = serde_urlencoded::to_string([("name", short.as_str()), ("type", rtype)])
-            .map_err(|err| Error::Serialize(format!("Failed to encode query: {err}")))?;
-        let url = format!("{}/dns-zones/{}/records?{}", self.endpoint, zone, query);
-
-        let response: ListRecordsResponse = self.client.get(url).send().await?;
         let mut out = Vec::new();
-        for record in response.records {
-            if record.record_type != rtype {
-                continue;
+        let mut page: u32 = 1;
+        let mut fetched: usize = 0;
+        let page_size = LIST_PAGE_SIZE.to_string();
+
+        loop {
+            let page_str = page.to_string();
+            let query = serde_urlencoded::to_string([
+                ("name", short.as_str()),
+                ("type", rtype),
+                ("page", page_str.as_str()),
+                ("page_size", page_size.as_str()),
+            ])
+            .map_err(|err| Error::Serialize(format!("Failed to encode query: {err}")))?;
+            let url = format!("{}/dns-zones/{}/records?{}", self.endpoint, zone, query);
+
+            let response: ListRecordsResponse = self.client.get(url).send_with_retry(3).await?;
+            let returned = response.records.len();
+            fetched += returned;
+
+            for record in response.records {
+                if !record.record_type.eq_ignore_ascii_case(rtype)
+                    || !name_matches(&record.name, &short)
+                {
+                    continue;
+                }
+                out.push(parse_listed_record(record_type, &record)?);
             }
-            out.push(parse_listed_record(record_type, &record)?);
+
+            if returned == 0
+                || (response.total_count > 0 && fetched >= response.total_count)
+                || (response.total_count == 0 && returned < LIST_PAGE_SIZE)
+            {
+                break;
+            }
+            page += 1;
         }
         Ok(out)
     }
@@ -260,6 +290,14 @@ impl ScalewayProvider {
             .send_with_retry::<serde_json::Value>(3)
             .await
             .map(|_| ())
+    }
+}
+
+fn name_matches(listed: &str, expected: &str) -> bool {
+    if expected.is_empty() {
+        listed.is_empty() || listed == "@"
+    } else {
+        listed.eq_ignore_ascii_case(expected)
     }
 }
 
