@@ -26,6 +26,15 @@ mod tests {
     }
 
     fn mock_list_records(server: &mut ServerGuard, zone: &str, records: serde_json::Value) -> Mock {
+        mock_list_records_times(server, zone, records, 1)
+    }
+
+    fn mock_list_records_times(
+        server: &mut ServerGuard,
+        zone: &str,
+        records: serde_json::Value,
+        times: usize,
+    ) -> Mock {
         let body = json!({
             "success": true,
             "code": 0,
@@ -37,6 +46,7 @@ mod tests {
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(body.to_string())
+            .expect(times)
             .create()
     }
 
@@ -753,7 +763,7 @@ mod tests {
             {"id": 1, "type": "MX", "name": "@", "data": "old.example.com.", "priority": 10, "ttl": 300},
             {"id": 2, "type": "TLSA", "name": "_25._tcp.example.com.", "data": "ab", "usage": 3, "selector": 1, "matching_type": 0, "ttl": 300},
         ]);
-        let list = mock_list_records(&mut server, "example.com", records).expect(2);
+        let list = mock_list_records_times(&mut server, "example.com", records, 2);
         for method in ["POST", "PATCH", "DELETE"] {
             server.mock(method, Matcher::Any).expect(0).create();
         }
