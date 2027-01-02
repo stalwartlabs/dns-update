@@ -34,11 +34,12 @@ mod tests {
             .create()
     }
 
-    fn mock_list(
+    fn mock_list_page(
         server: &mut ServerGuard,
         zone: &str,
         name: &str,
         record_type: &str,
+        page: u32,
         body: serde_json::Value,
     ) -> Mock {
         server
@@ -46,12 +47,24 @@ mod tests {
             .match_query(Matcher::AllOf(vec![
                 Matcher::UrlEncoded("name".into(), name.into()),
                 Matcher::UrlEncoded("type".into(), record_type.into()),
+                Matcher::UrlEncoded("page".into(), page.to_string()),
+                Matcher::UrlEncoded("page_size".into(), "100".into()),
             ]))
             .match_header("x-auth-token", "test_token")
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(serde_json::to_string(&body).unwrap())
             .create()
+    }
+
+    fn mock_list(
+        server: &mut ServerGuard,
+        zone: &str,
+        name: &str,
+        record_type: &str,
+        body: serde_json::Value,
+    ) -> Mock {
+        mock_list_page(server, zone, name, record_type, 1, body)
     }
 
     #[tokio::test]
@@ -124,7 +137,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_set_rrset_apex_uses_at_sign() {
+    async fn test_set_rrset_apex_uses_empty_name() {
         let mut server = mockito::Server::new_async().await;
         let patch = mock_patch(
             &mut server,
@@ -133,9 +146,9 @@ mod tests {
                 "disallow_new_zone_creation": true,
                 "changes": [{
                     "set": {
-                        "id_fields": {"name": "@", "type": "MX"},
+                        "id_fields": {"name": "", "type": "MX"},
                         "records": [{
-                            "name": "@",
+                            "name": "",
                             "type": "MX",
                             "data": "10 mail.example.com.",
                             "ttl": 3600,
@@ -165,6 +178,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_set_rrset_apex_empty_vec_deletes_empty_name() {
+        let mut server = mockito::Server::new_async().await;
+        let patch = mock_patch(
+            &mut server,
+            json!({
+                "return_all_records": false,
+                "disallow_new_zone_creation": true,
+                "changes": [{
+                    "delete": {
+                        "id_fields": {"name": "", "type": "TXT"}
+                    }
+                }]
+            }),
+        );
+
+        let provider = setup_provider(server.url());
+        let result = provider
+            .set_rrset(
+                "example.com",
+                DnsRecordType::TXT,
+                3600,
+                vec![],
+                "example.com",
+            )
+            .await;
+
+        assert!(result.is_ok(), "set_rrset returned: {result:?}");
+        patch.assert();
+    }
+
+    #[tokio::test]
     async fn test_set_rrset_mx_with_two_priorities() {
         let mut server = mockito::Server::new_async().await;
         let patch = mock_patch(
@@ -174,10 +218,10 @@ mod tests {
                 "disallow_new_zone_creation": true,
                 "changes": [{
                     "set": {
-                        "id_fields": {"name": "@", "type": "MX"},
+                        "id_fields": {"name": "", "type": "MX"},
                         "records": [
-                            {"name": "@", "type": "MX", "data": "10 mail1.example.com.", "ttl": 3600, "priority": 10},
-                            {"name": "@", "type": "MX", "data": "20 mail2.example.com.", "ttl": 3600, "priority": 20},
+                            {"name": "", "type": "MX", "data": "10 mail1.example.com.", "ttl": 3600, "priority": 10},
+                            {"name": "", "type": "MX", "data": "20 mail2.example.com.", "ttl": 3600, "priority": 20},
                         ]
                     }
                 }]
@@ -218,9 +262,9 @@ mod tests {
                 "disallow_new_zone_creation": true,
                 "changes": [{
                     "set": {
-                        "id_fields": {"name": "@", "type": "MX"},
+                        "id_fields": {"name": "", "type": "MX"},
                         "records": [{
-                            "name": "@",
+                            "name": "",
                             "type": "MX",
                             "data": "10 mail.example.com.",
                             "ttl": 3600,
@@ -295,7 +339,7 @@ mod tests {
                 "return_all_records": false,
                 "disallow_new_zone_creation": true,
                 "changes": [
-                    {"delete": {"id_fields": {"name": "@", "type": "MX", "data": "10 mail.example.com."}}},
+                    {"delete": {"id_fields": {"name": "", "type": "MX", "data": "10 mail.example.com."}}},
                 ]
             }),
         );
@@ -412,9 +456,9 @@ mod tests {
                 "disallow_new_zone_creation": true,
                 "changes": [{
                     "set": {
-                        "id_fields": {"name": "@", "type": "CAA"},
+                        "id_fields": {"name": "", "type": "CAA"},
                         "records": [{
-                            "name": "@",
+                            "name": "",
                             "type": "CAA",
                             "data": "0 issue \"letsencrypt.org\"",
                             "ttl": 3600,
@@ -528,6 +572,39 @@ mod tests {
                     DnsRecord::A("1.1.1.1".parse().unwrap()),
                     DnsRecord::A("2.2.2.2".parse().unwrap()),
                 ],
+                "example.com",
+            )
+            .await;
+
+        assert!(result.is_ok(), "add_to_rrset returned: {result:?}");
+        patch.assert();
+    }
+
+    #[tokio::test]
+    async fn test_add_to_rrset_apex_uses_empty_name() {
+        let mut server = mockito::Server::new_async().await;
+        let patch = mock_patch(
+            &mut server,
+            json!({
+                "return_all_records": false,
+                "disallow_new_zone_creation": true,
+                "changes": [{
+                    "add": {
+                        "records": [
+                            {"name": "", "type": "TXT", "data": "\"v=spf1 -all\"", "ttl": 3600},
+                        ]
+                    }
+                }]
+            }),
+        );
+
+        let provider = setup_provider(server.url());
+        let result = provider
+            .add_to_rrset(
+                "example.com",
+                DnsRecordType::TXT,
+                3600,
+                vec![DnsRecord::TXT("v=spf1 -all".to_string())],
                 "example.com",
             )
             .await;
@@ -678,17 +755,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_list_rrset_apex_uses_at() {
+    async fn test_list_rrset_apex_uses_empty_name() {
         let mut server = mockito::Server::new_async().await;
         let list = mock_list(
             &mut server,
             "example.com",
-            "@",
+            "",
             "MX",
             json!({
                 "total_count": 1,
                 "records": [
-                    {"id": "id-1", "name": "@", "type": "MX", "data": "10 mail.example.com.", "ttl": 3600, "priority": 10}
+                    {"id": "id-1", "name": "", "type": "MX", "data": "10 mail.example.com.", "ttl": 3600, "priority": 10}
                 ]
             }),
         );
@@ -712,6 +789,125 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_list_rrset_apex_filters_out_subdomains() {
+        let mut server = mockito::Server::new_async().await;
+        let list = mock_list(
+            &mut server,
+            "example.com",
+            "",
+            "TXT",
+            json!({
+                "total_count": 4,
+                "records": [
+                    {"id": "id-1", "name": "", "type": "TXT", "data": "\"google-site-verification=abc\"", "ttl": 3600, "priority": 0},
+                    {"id": "id-2", "name": "", "type": "TXT", "data": "\"v=spf1 mx -all\"", "ttl": 3600, "priority": 0},
+                    {"id": "id-3", "name": "_dmarc", "type": "TXT", "data": "\"v=DMARC1; p=reject\"", "ttl": 3600, "priority": 0},
+                    {"id": "id-4", "name": "s1._domainkey", "type": "TXT", "data": "\"v=DKIM1; k=ed25519; p=xyz\"", "ttl": 3600, "priority": 0},
+                ]
+            }),
+        );
+
+        let provider = setup_provider(server.url());
+        let records = provider
+            .list_rrset("example.com.", DnsRecordType::TXT, "example.com")
+            .await
+            .expect("list_rrset failed");
+
+        assert_eq!(
+            records,
+            vec![
+                DnsRecord::TXT("google-site-verification=abc".to_string()),
+                DnsRecord::TXT("v=spf1 mx -all".to_string()),
+            ]
+        );
+        list.assert();
+    }
+
+    #[tokio::test]
+    async fn test_list_rrset_subdomain_filters_out_non_matching_names() {
+        let mut server = mockito::Server::new_async().await;
+        let list = mock_list(
+            &mut server,
+            "example.com",
+            "mail",
+            "TXT",
+            json!({
+                "total_count": 5,
+                "records": [
+                    {"id": "id-1", "name": "mail", "type": "TXT", "data": "\"exact\"", "ttl": 300, "priority": 0},
+                    {"id": "id-2", "name": "MAIL", "type": "TXT", "data": "\"case\"", "ttl": 300, "priority": 0},
+                    {"id": "id-3", "name": "sub.mail", "type": "TXT", "data": "\"nested\"", "ttl": 300, "priority": 0},
+                    {"id": "id-4", "name": "mail2", "type": "TXT", "data": "\"prefix\"", "ttl": 300, "priority": 0},
+                    {"id": "id-5", "name": "", "type": "TXT", "data": "\"apex\"", "ttl": 300, "priority": 0},
+                ]
+            }),
+        );
+
+        let provider = setup_provider(server.url());
+        let records = provider
+            .list_rrset("mail.example.com", DnsRecordType::TXT, "example.com")
+            .await
+            .expect("list_rrset failed");
+
+        assert_eq!(
+            records,
+            vec![
+                DnsRecord::TXT("exact".to_string()),
+                DnsRecord::TXT("case".to_string()),
+            ]
+        );
+        list.assert();
+    }
+
+    #[tokio::test]
+    async fn test_list_rrset_paginates_across_pages() {
+        let mut server = mockito::Server::new_async().await;
+        let page1 = mock_list_page(
+            &mut server,
+            "example.com",
+            "",
+            "TXT",
+            1,
+            json!({
+                "total_count": 3,
+                "records": [
+                    {"id": "id-1", "name": "", "type": "TXT", "data": "\"google-site-verification=abc\"", "ttl": 3600, "priority": 0},
+                    {"id": "id-2", "name": "_dmarc", "type": "TXT", "data": "\"v=DMARC1; p=reject\"", "ttl": 3600, "priority": 0},
+                ]
+            }),
+        );
+        let page2 = mock_list_page(
+            &mut server,
+            "example.com",
+            "",
+            "TXT",
+            2,
+            json!({
+                "total_count": 3,
+                "records": [
+                    {"id": "id-3", "name": "", "type": "TXT", "data": "\"v=spf1 mx -all\"", "ttl": 3600, "priority": 0},
+                ]
+            }),
+        );
+
+        let provider = setup_provider(server.url());
+        let records = provider
+            .list_rrset("example.com", DnsRecordType::TXT, "example.com")
+            .await
+            .expect("list_rrset failed");
+
+        assert_eq!(
+            records,
+            vec![
+                DnsRecord::TXT("google-site-verification=abc".to_string()),
+                DnsRecord::TXT("v=spf1 mx -all".to_string()),
+            ]
+        );
+        page1.assert();
+        page2.assert();
+    }
+
+    #[tokio::test]
     async fn test_list_rrset_filters_out_other_types() {
         let mut server = mockito::Server::new_async().await;
         let list = mock_list(
@@ -720,9 +916,10 @@ mod tests {
             "shared",
             "A",
             json!({
-                "total_count": 1,
+                "total_count": 2,
                 "records": [
-                    {"id": "id-1", "name": "shared", "type": "A", "data": "1.1.1.1", "ttl": 300, "priority": 0}
+                    {"id": "id-1", "name": "shared", "type": "A", "data": "1.1.1.1", "ttl": 300, "priority": 0},
+                    {"id": "id-2", "name": "shared", "type": "TXT", "data": "\"ignored\"", "ttl": 300, "priority": 0}
                 ]
             }),
         );

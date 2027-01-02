@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, time::Duration};
 
 const DEFAULT_API_ENDPOINT: &str = "https://api.scaleway.com/domain/v2beta1";
+const LIST_PAGE_SIZE: u32 = 100;
 
 #[derive(Clone)]
 pub struct ScalewayProvider {
@@ -74,16 +75,26 @@ struct RecordIdentifier {
 #[derive(Deserialize, Debug)]
 struct ListRecordsResponse {
     #[serde(default)]
+    total_count: usize,
+    #[serde(default)]
     records: Vec<ListedRecord>,
 }
 
 #[derive(Deserialize, Debug)]
 struct ListedRecord {
+    #[serde(default)]
+    name: String,
     #[serde(rename = "type")]
     record_type: String,
     data: String,
     #[serde(default)]
     priority: u16,
+}
+
+impl ListedRecord {
+    fn is_in_rrset(&self, name: &str, record_type: &str) -> bool {
+        self.record_type == record_type && self.name.eq_ignore_ascii_case(name)
+    }
 }
 
 impl ScalewayProvider {
@@ -117,7 +128,7 @@ impl ScalewayProvider {
         check_record_types(record_type, &records)?;
         let zone = origin.into_name().into_owned();
         let fqdn = name.into_name().into_owned();
-        let short = strip_origin_from_name(&fqdn, &zone, Some("@"));
+        let short = strip_origin_from_name(&fqdn, &zone, Some(""));
         let rtype = record_type.as_str();
 
         let change = if records.is_empty() {
@@ -168,7 +179,7 @@ impl ScalewayProvider {
         }
         let zone = origin.into_name().into_owned();
         let fqdn = name.into_name().into_owned();
-        let short = strip_origin_from_name(&fqdn, &zone, Some("@"));
+        let short = strip_origin_from_name(&fqdn, &zone, Some(""));
 
         let entries = records
             .into_iter()
@@ -199,7 +210,7 @@ impl ScalewayProvider {
         }
         let zone = origin.into_name().into_owned();
         let fqdn = name.into_name().into_owned();
-        let short = strip_origin_from_name(&fqdn, &zone, Some("@"));
+        let short = strip_origin_from_name(&fqdn, &zone, Some(""));
         let rtype = record_type.as_str();
 
         let changes = records
@@ -235,22 +246,35 @@ impl ScalewayProvider {
     ) -> crate::Result<Vec<DnsRecord>> {
         let zone = origin.into_name().into_owned();
         let fqdn = name.into_name().into_owned();
-        let short = strip_origin_from_name(&fqdn, &zone, Some("@"));
+        let short = strip_origin_from_name(&fqdn, &zone, Some(""));
         let rtype = record_type.as_str();
 
         let query = serde_urlencoded::to_string([("name", short.as_str()), ("type", rtype)])
             .map_err(|err| Error::Serialize(format!("Failed to encode query: {err}")))?;
-        let url = format!("{}/dns-zones/{}/records?{}", self.endpoint, zone, query);
 
-        let response: ListRecordsResponse = self.client.get(url).send().await?;
         let mut out = Vec::new();
-        for record in response.records {
-            if record.record_type != rtype {
-                continue;
+        let mut page: u32 = 1;
+        let mut fetched = 0;
+        loop {
+            let url = format!(
+                "{}/dns-zones/{}/records?{}&page={}&page_size={}",
+                self.endpoint, zone, query, page, LIST_PAGE_SIZE
+            );
+            let response: ListRecordsResponse = self.client.get(url).send_with_retry(3).await?;
+            fetched += response.records.len();
+            let is_last = response.records.is_empty() || fetched >= response.total_count;
+
+            for record in response.records {
+                if record.is_in_rrset(&short, rtype) {
+                    out.push(parse_listed_record(record_type, &record)?);
+                }
             }
-            out.push(parse_listed_record(record_type, &record)?);
+
+            if is_last {
+                return Ok(out);
+            }
+            page += 1;
         }
-        Ok(out)
     }
 
     async fn patch_zone(&self, zone: &str, body: ZoneRecordsRequest) -> crate::Result<()> {
