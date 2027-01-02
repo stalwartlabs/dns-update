@@ -2,10 +2,10 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.6.8] - Unreleased
 
 ### Fixed
-- Scaleway: use an empty record name instead of `@` for zone apex records, filter listed records by exact name, and paginate `list_rrset` results. Listing apex records previously returned an empty set because Scaleway stores apex records with an empty name, causing read-modify-write updates to drop existing apex records.
+- Scaleway: send zone apex records with an empty name, as the API stores them, instead of `@`, and read every page when listing; existing apex records were not found, so updating the SPF record deleted the other TXT records of the apex.
 
 ## [0.6.7] - 2026-12-29
 

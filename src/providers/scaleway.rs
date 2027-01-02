@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, time::Duration};
 
 const DEFAULT_API_ENDPOINT: &str = "https://api.scaleway.com/domain/v2beta1";
-const LIST_PAGE_SIZE: usize = 100;
+const LIST_PAGE_SIZE: u32 = 100;
 
 #[derive(Clone)]
 pub struct ScalewayProvider {
@@ -89,6 +89,12 @@ struct ListedRecord {
     data: String,
     #[serde(default)]
     priority: u16,
+}
+
+impl ListedRecord {
+    fn is_in_rrset(&self, name: &str, record_type: &str) -> bool {
+        self.record_type == record_type && self.name.eq_ignore_ascii_case(name)
+    }
 }
 
 impl ScalewayProvider {
@@ -243,44 +249,32 @@ impl ScalewayProvider {
         let short = strip_origin_from_name(&fqdn, &zone, Some(""));
         let rtype = record_type.as_str();
 
+        let query = serde_urlencoded::to_string([("name", short.as_str()), ("type", rtype)])
+            .map_err(|err| Error::Serialize(format!("Failed to encode query: {err}")))?;
+
         let mut out = Vec::new();
         let mut page: u32 = 1;
-        let mut fetched: usize = 0;
-        let page_size = LIST_PAGE_SIZE.to_string();
-
+        let mut fetched = 0;
         loop {
-            let page_str = page.to_string();
-            let query = serde_urlencoded::to_string([
-                ("name", short.as_str()),
-                ("type", rtype),
-                ("page", page_str.as_str()),
-                ("page_size", page_size.as_str()),
-            ])
-            .map_err(|err| Error::Serialize(format!("Failed to encode query: {err}")))?;
-            let url = format!("{}/dns-zones/{}/records?{}", self.endpoint, zone, query);
-
+            let url = format!(
+                "{}/dns-zones/{}/records?{}&page={}&page_size={}",
+                self.endpoint, zone, query, page, LIST_PAGE_SIZE
+            );
             let response: ListRecordsResponse = self.client.get(url).send_with_retry(3).await?;
-            let returned = response.records.len();
-            fetched += returned;
+            fetched += response.records.len();
+            let is_last = response.records.is_empty() || fetched >= response.total_count;
 
             for record in response.records {
-                if !record.record_type.eq_ignore_ascii_case(rtype)
-                    || !name_matches(&record.name, &short)
-                {
-                    continue;
+                if record.is_in_rrset(&short, rtype) {
+                    out.push(parse_listed_record(record_type, &record)?);
                 }
-                out.push(parse_listed_record(record_type, &record)?);
             }
 
-            if returned == 0
-                || (response.total_count > 0 && fetched >= response.total_count)
-                || (response.total_count == 0 && returned < LIST_PAGE_SIZE)
-            {
-                break;
+            if is_last {
+                return Ok(out);
             }
             page += 1;
         }
-        Ok(out)
     }
 
     async fn patch_zone(&self, zone: &str, body: ZoneRecordsRequest) -> crate::Result<()> {
@@ -290,14 +284,6 @@ impl ScalewayProvider {
             .send_with_retry::<serde_json::Value>(3)
             .await
             .map(|_| ())
-    }
-}
-
-fn name_matches(listed: &str, expected: &str) -> bool {
-    if expected.is_empty() {
-        listed.is_empty() || listed == "@"
-    } else {
-        listed.eq_ignore_ascii_case(expected)
     }
 }
 
